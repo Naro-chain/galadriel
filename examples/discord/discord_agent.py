@@ -1,6 +1,5 @@
 import json
 import os
-from datetime import datetime
 from pathlib import Path
 
 from typing import List, Callable
@@ -13,15 +12,15 @@ from smolagents import Tool
 from smolagents import ToolCallingAgent
 from smolagents.agents import LogLevel
 
-from examples.discord.prompts import DISCORD_SYSTEM_PROMPT
+from prompts import DISCORD_SYSTEM_PROMPT
 from galadriel_agent.agent import UserAgent
 
 from galadriel_agent.clients.memory_repository import (
     EmbeddingClient,
-    MemoryRepository,
-    Memory,
+    MemoryRepository
 )
 
+from galadriel_agent.entities import Message, AgentMessage
 from galadriel_agent.prompts.format_prompt import load_agent_template
 
 
@@ -76,36 +75,35 @@ class DiscordMultiStepAgent(ToolCallingAgent, UserAgent):
             print(f"Error loading memory repository: {e}")
         self.is_running = False
 
-    async def run(self, message: Dict) -> Dict:
+    async def run(self, message: Message) -> Message:
         try:
             message_embedding = await self.embedding_client.embed_text(
-                message["content"]
+                message.content
             )
             # todo: retrieve long term memory with similarity above threshold instead of only top_k
             long_term_memories = await self.memory_repository.query_long_term_memory(
-                user_id=message["author"],
-                conversation_id=message["channel_id"],
+                user_id=message.additional_kwargs["author"],
+                conversation_id=message.conversation_id,
                 embedding=message_embedding,
                 top_k=2,
             )
             short_term_memories = await self.memory_repository.get_short_term_memory(
-                user_id=message["author"],
-                conversation_id=message["channel_id"],
+                user_id=message.additional_kwargs["author"],
+                conversation_id=message.conversation_id,
                 limit=10,
             )
             task_message = (
-                self.character_prompt.replace("{{message}}", message["content"])
-                .replace("{{user_name}}", message["author"])
+                self.character_prompt.replace("{{message}}", message.content)
+                .replace("{{user_name}}", message.additional_kwargs["author"])
                 .replace(
                     "{{memories}}",
-                    "\n".join(str(memory) for memory in short_term_memories),
+                    "\n".join(memory for memory in short_term_memories),
                 )
                 .replace(
                     "{{long_term_memory}}",
-                    "\n".join(str(memory) for memory in long_term_memories),
+                    "\n".join(memory for memory in long_term_memories),
                 )
             )
-            self.logger.log(Text(f"Task message: {task_message}"), level=LogLevel.INFO)
             # Use parent's run method to process the message content
             response = super().run(
                 task=task_message,
@@ -126,7 +124,7 @@ class DiscordMultiStepAgent(ToolCallingAgent, UserAgent):
             try:
                 # embed user query and agent response into a single vector
                 content_embedding = await self.embedding_client.embed_text(
-                    message["content"] + " " + response_text
+                    message.content + " " + response_text
                 )
             except Exception as e:
                 self.logger.log(
@@ -134,28 +132,29 @@ class DiscordMultiStepAgent(ToolCallingAgent, UserAgent):
                 )
                 content_embedding = None
             try:
-                memory = Memory(
-                    id=str(uuid4()),
-                    message=message["content"],
-                    agent_response=response_text,
-                    embedding=content_embedding,
-                    author=message["author"],
-                    channel_id=message["channel_id"],
-                    agent_name=self.character_name,
-                    timestamp=datetime.now().isoformat(),
+                memory = Message(
+                    content=message.content,
+                    conversation_id=message.conversation_id,
+                    type="memory",
+                    additional_kwargs={
+                        "embeddings": content_embedding,
+                        "agent_name": self.character_name,
+                        "timestamp": message.additional_kwargs["timestamp"],
+                        "author": message.additional_kwargs["author"],
+                        "message_id": message.additional_kwargs["message_id"],
+                        "agent_response": response_text,
+                    },
                 )
-                await self.memory_repository.add_memory(
-                    user_id=message["author"],
-                    memory=memory,
-                    conversation_id=message["channel_id"],
-                )
+                await self.memory_repository.add_memory(memory=memory)
             except Exception as e:
                 self.logger.log(
                     Text(f"Error adding memory to repository: {e}"),
                     level=LogLevel.ERROR,
                 )
-
-            return memory.to_dict()
+            return AgentMessage(
+                content=response_text,
+                conversation_id=message.conversation_id,
+            )
         except Exception as e:
             self.logger.log(
                 Text(f"Error processing message: {e}"), level=LogLevel.ERROR
