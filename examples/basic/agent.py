@@ -18,8 +18,7 @@ agent = CodeAgent(
 
 client = SimpleMessageClient(
     "What is the capital of Estonia?",
-    "What's the price of Solana today?",
-    "Should I buy ETH?",
+    "What's the price of Solana today?"
 )
 
 runtime = AgentRuntime(
